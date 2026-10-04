@@ -30,6 +30,7 @@
   },
   "dependencies": {
     "@actions/artifact": "^6.2.1",
+    "@notionhq/client": "^5.27.0",
     "@octokit/auth-app": "^8.2.0",
     "@octokit/rest": "^22.0.1",
     "@pulumi/pulumi": "^3.258.0",
