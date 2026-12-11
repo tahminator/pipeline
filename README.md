@@ -439,7 +439,7 @@ The diff is split per Kubernetes object (matched by API group, kind, namespace a
 
 Interface with Docker to build & deploy images
 
-`buildImage` runs BuildKit on the runner's network with `--network host`, so every `RUN` instruction can reach whatever the runner can, including hosts on the Headscale VPN connected by the setup action. Dockerfiles don't need `RUN --network=host`.
+`buildImage` runs BuildKit on the runner's network with `--network host`, so every `RUN` instruction can reach whatever the runner can, including hosts on the Headscale or Tailscale VPN connected by the setup action. Dockerfiles don't need `RUN --network=host`.
 
 ```ts
 // https://www.typescriptlang.org/docs/handbook/release-notes/typescript-5-2.html#using-declarations-and-explicit-resource-management
@@ -581,6 +581,26 @@ With `INSTALL_PNPM: "true"`, set `PNPM_CACHE: "true"` to cache the pnpm store. `
     GOLANGCI_LINT_CACHE_KEY: ${{ runner.os }}-${{ runner.arch }}-golangci-lint-2.15.0-${{ github.sha }}
     GOLANGCI_LINT_CACHE_RESTORE_KEYS: |
       ${{ runner.os }}-${{ runner.arch }}-golangci-lint-2.15.0-
+```
+
+The setup action can join the runner to a Headscale or Tailscale network. The two are mutually exclusive; setup fails if inputs for both are passed. Both connect with `--accept-routes` so subnet routes advertised on the network are reachable.
+
+```yaml
+- uses: tahminator/pipeline/actions/setup@<version>
+  with:
+    HEADSCALE_ADDRESS: headscale.example.com
+    HEADSCALE_USER: github-actions
+    HEADSCALE_PREAUTHKEY: ${{ secrets.HEADSCALE_PREAUTHKEY }}
+```
+
+Tailscale uses the official [tailscale/github-action](https://github.com/tailscale/github-action) and is enabled by any of `TAILSCALE_AUTHKEY`, `TAILSCALE_OAUTH_CLIENT_ID`, `TAILSCALE_OAUTH_SECRET`, or `TAILSCALE_AUDIENCE`. An [OAuth client](https://tailscale.com/kb/1215/oauth-clients) with the `auth_keys` scope is recommended; the node joins as an ephemeral device with `TAILSCALE_TAGS`. For workload identity federation, pass `TAILSCALE_OAUTH_CLIENT_ID` and `TAILSCALE_AUDIENCE` and grant the job `id-token: write`. `TAILSCALE_VERSION` defaults to `latest`.
+
+```yaml
+- uses: tahminator/pipeline/actions/setup@<version>
+  with:
+    TAILSCALE_OAUTH_CLIENT_ID: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+    TAILSCALE_OAUTH_SECRET: ${{ secrets.TS_OAUTH_SECRET }}
+    TAILSCALE_TAGS: tag:ci
 ```
 
 ### `NPMClient`
