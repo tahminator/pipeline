@@ -121,6 +121,25 @@ inputs:
   HEADSCALE_PREAUTHKEY:
     description: "Headscale preauthkey (passing any of the Headscale args in will enable Headscale support for the job)"
     required: false
+  TAILSCALE_AUTHKEY:
+    description: "Tailscale auth key (passing TAILSCALE_AUTHKEY, TAILSCALE_OAUTH_CLIENT_ID, TAILSCALE_OAUTH_SECRET, or TAILSCALE_AUDIENCE will enable Tailscale support for the job). Takes precedence over the OAuth inputs. Tailscale recommends an OAuth client or workload identity federation instead."
+    required: false
+  TAILSCALE_OAUTH_CLIENT_ID:
+    description: "Tailscale OAuth client ID, or the federated identity client ID when TAILSCALE_AUDIENCE is set."
+    required: false
+  TAILSCALE_OAUTH_SECRET:
+    description: "Tailscale OAuth client secret."
+    required: false
+  TAILSCALE_AUDIENCE:
+    description: "Tailscale workload identity federation audience. Requires `id-token: write` permission on the job."
+    required: false
+  TAILSCALE_TAGS:
+    description: "Comma-separated Tailscale tags applied to the runner node, e.g. tag:ci. Required with an OAuth client or workload identity federation."
+    required: false
+  TAILSCALE_VERSION:
+    description: "Tailscale version to install when Tailscale is enabled."
+    required: false
+    default: "latest"
   SECRETS:
     description: "Pass toJSON(secrets) from the calling workflow to expose all secrets as env vars."
     required: false
@@ -237,6 +256,13 @@ inputs:
 runs:
   using: "composite"
   steps:
+    - name: Validate VPN inputs
+      if: (inputs.HEADSCALE_ADDRESS != '' || inputs.HEADSCALE_USER != '' || inputs.HEADSCALE_PREAUTHKEY != '') && (inputs.TAILSCALE_AUTHKEY != '' || inputs.TAILSCALE_OAUTH_CLIENT_ID != '' || inputs.TAILSCALE_OAUTH_SECRET != '' || inputs.TAILSCALE_AUDIENCE != '')
+      shell: bash
+      run: |
+        echo "::error::Headscale and Tailscale inputs are mutually exclusive; both start tailscaled on the same socket"
+        exit 1
+
     - name: Export GitHub Token
       shell: bash
       run: echo "GH_TOKEN=${{ inputs.GITHUB_TOKEN }}" >> $GITHUB_ENV
@@ -499,6 +525,27 @@ runs:
         headscale-user: ${{ inputs.HEADSCALE_USER }}
         headscale-preauthkey: ${{ inputs.HEADSCALE_PREAUTHKEY }}
         headscale-cli-address: ${{ inputs.HEADSCALE_ADDRESS }}
+
+    # Separate steps because the runner warns about the deprecated `authkey` input whenever the key is present, even if empty.
+    - name: Setup Tailscale (auth key)
+      uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c #v4.4.0
+      if: inputs.TAILSCALE_AUTHKEY != ''
+      with:
+        authkey: ${{ inputs.TAILSCALE_AUTHKEY }}
+        tags: ${{ inputs.TAILSCALE_TAGS }}
+        version: ${{ inputs.TAILSCALE_VERSION }}
+        args: --accept-routes
+
+    - name: Setup Tailscale (OAuth / workload identity)
+      uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c #v4.4.0
+      if: inputs.TAILSCALE_AUTHKEY == '' && (inputs.TAILSCALE_OAUTH_CLIENT_ID != '' || inputs.TAILSCALE_OAUTH_SECRET != '' || inputs.TAILSCALE_AUDIENCE != '')
+      with:
+        oauth-client-id: ${{ inputs.TAILSCALE_OAUTH_CLIENT_ID }}
+        oauth-secret: ${{ inputs.TAILSCALE_OAUTH_SECRET }}
+        audience: ${{ inputs.TAILSCALE_AUDIENCE }}
+        tags: ${{ inputs.TAILSCALE_TAGS }}
+        version: ${{ inputs.TAILSCALE_VERSION }}
+        args: --accept-routes
 
     - name: Hash Cargo packages
       id: cargo-packages
