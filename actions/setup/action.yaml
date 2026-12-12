@@ -534,7 +534,6 @@ runs:
         authkey: ${{ inputs.TAILSCALE_AUTHKEY }}
         tags: ${{ inputs.TAILSCALE_TAGS }}
         version: ${{ inputs.TAILSCALE_VERSION }}
-        args: --accept-routes
 
     - name: Setup Tailscale (OAuth / workload identity)
       uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c #v4.4.0
@@ -545,7 +544,6 @@ runs:
         audience: ${{ inputs.TAILSCALE_AUDIENCE }}
         tags: ${{ inputs.TAILSCALE_TAGS }}
         version: ${{ inputs.TAILSCALE_VERSION }}
-        args: --accept-routes
 
     - name: Hash Cargo packages
       id: cargo-packages
