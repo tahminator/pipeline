@@ -4,7 +4,7 @@ Run your repository's workflows from PR comments such as `/merge` or `/ai`. See 
 
 ## Choose a command source
 
-Run `actions/setup` first to provide Bun, `yargs`, and your loader's dependencies. This action installs nothing. Replace `<published-commit-sha>` with a reviewed pipeline commit.
+Run `actions/setup` first to provide Bun and your loader's dependencies. This action installs its own dependencies, such as `yargs`. Replace `<published-commit-sha>` with a reviewed pipeline commit.
 
 ### Hardcoded commands
 
@@ -38,7 +38,7 @@ const commands = ["merge", "ai", "copy"];
 console.log(commands.join("\n"));
 ```
 
-The script runs from the repository root with no arguments. Print only command names to stdout, separated by newlines or commas. Use `console.error` for logs. Empty or invalid output, or a nonzero exit, fails the action.
+The script runs from the repository root with no arguments. Its imports resolve from the script's own location, so keep it inside the package whose `node_modules` holds its dependencies. Print only command names to stdout, separated by newlines or commas. Use `console.error` for logs. Empty or invalid output, or a nonzero exit, fails the action.
 
 ## Inputs
 
