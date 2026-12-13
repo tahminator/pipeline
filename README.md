@@ -114,7 +114,7 @@ Use [`actions/commands`](./actions/commands/README.md) to run your repository's 
 Before using it:
 
 - Add the GitHub App ID and private key as repository secrets.
-- Include `yargs` and your loader's dependencies in `.github/scripts/package.json`.
+- If you use `DYNAMIC_COMMANDS_BUN_SCRIPT`, put the loader inside your scripts package so it can resolve its dependencies.
 - Replace `<published-commit-sha>` with the reviewed pipeline commit you want to use.
 
 Choose one command source: a hardcoded list or a Bun script.

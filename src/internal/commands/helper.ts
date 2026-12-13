@@ -47,10 +47,7 @@ export function parseTeams(input: string): string[] {
   return teams;
 }
 
-/**
- * Uses the REST API directly because this action runs with `--no-install` and
- * consumers only provide `yargs`. Pending invitations are not membership.
- */
+/** Pending invitations are not membership. */
 export async function isActiveMemberOfAnyTeam({
   teams,
   org,
