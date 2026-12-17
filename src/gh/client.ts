@@ -1,9 +1,18 @@
 import { createAppAuth } from "@octokit/auth-app";
 import { Octokit } from "@octokit/rest";
 
+import { Utils } from "../utils";
 import { GitHubArtifactManager } from "./artifact";
 import { GitHubOutputManager } from "./output";
-import { GitHubPRManager } from "./pr";
+import {
+  GitHubPRManager,
+  type CheckRunData,
+  type GetPrMessageDataArgs,
+  type StatusCheckArgs,
+  type StatusCheckCreateArgs,
+  type StatusCheckGetArgs,
+  type StatusCheckUpdateArgs,
+} from "./pr";
 import { GitHubTagManager } from "./tag";
 import { GitHubTeamManager } from "./team";
 
@@ -57,6 +66,24 @@ export class GitHubClient {
   }
 
   /**
+   * Same as `createWithGithubAppToken`, reading the credentials from `_GITHUB_APP_APP_ID`,
+   * `_GITHUB_APP_INSTALLATION_ID` and `_GITHUB_APP_PEM_CONTENT`.
+   */
+  static async createWithGithubAppTokenFromEnv() {
+    const {
+      _GITHUB_APP_APP_ID: appId,
+      _GITHUB_APP_INSTALLATION_ID: installationId,
+      _GITHUB_APP_PEM_CONTENT: privateKey,
+    } = Utils.requiredEnv([
+      "_GITHUB_APP_APP_ID",
+      "_GITHUB_APP_INSTALLATION_ID",
+      "_GITHUB_APP_PEM_CONTENT",
+    ]);
+
+    return this.createWithGithubAppToken({ appId, installationId, privateKey });
+  }
+
+  /**
    * __It is highly recommended that you use `createWithGithubAppToken`, unless you need the "dumb"
    * features of this client such as, for example, outputting data to `$GITHUB_ENV`__
    *
@@ -92,6 +119,9 @@ export class GitHubClient {
   /**
    * Utilizes the GitHub API to create a new tag version in the given repository.
    *
+   * By default, commits the local working-tree changes (after `onPreTagCreate`) on top of the
+   * default branch head and tags that commit. Pass `sha` to tag an existing commit instead.
+   *
    * @note You **must** pass in a GitHub token because the regular Github bot token
    * cannot trigger actions (due to fear of recursion). You must either provide a GitHub App token or
    * a GitHub PAT.
@@ -103,7 +133,10 @@ export class GitHubClient {
   }
 
   /**
-   * Returns the latest stable semver tag in the repository.
+   * Returns the latest stable semver tag in the repository, following every page of tags.
+   *
+   * With `prefix` (e.g. `"cal/"`), only tags starting with it are considered and the prefix is
+   * stripped from the result, so `cal/1.2.3` is returned as `1.2.3`.
    */
   getLatestTag(...args: Parameters<GitHubTagManager["getLatestTag"]>) {
     return this.tagManager.getLatestTag(...args);
@@ -151,12 +184,25 @@ export class GitHubClient {
   }
 
   /**
+   * Reads the `newTag` of `imageName` from a kustomization file in the manifest repo, the read
+   * counterpart of `updateK8sTagWithPR`. Throws if the image is not listed.
+   */
+  getK8sTag(...args: Parameters<GitHubPRManager["getK8sTag"]>) {
+    return this.prManager.getK8sTag(...args);
+  }
+
+  /**
    * Posts a comment on a PR and returns it.
    *
    * Pass `key` to upsert instead: the first call creates the comment, and later calls with the
    * same `key` on the same PR edit it in place. Useful for CI reports that re-run on every push.
    * The key is stored as a hidden HTML marker at the top of the comment, and only comments posted
    * by a bot account are matched.
+   *
+   * With `key`, `data` stores JSON state in a hidden marker at the end of the comment; read it back
+   * with `getPrMessageData`. Omitting `data` keeps the stored state, `null` removes it.
+   *
+   * `owner` and `repository` default to `GITHUB_REPOSITORY`.
    */
   sendPrMessage(...args: Parameters<GitHubPRManager["sendPrMessage"]>) {
     return this.prManager.sendPrMessage(...args);
@@ -164,10 +210,19 @@ export class GitHubClient {
 
   /**
    * Returns the comment previously posted by `sendPrMessage` with the same `key` on this PR, or
-   * `null` if there is none. The returned `body` still starts with the hidden key marker.
+   * `null` if there is none. The returned `body` still contains the hidden key and data markers.
    */
   getPrMessage(...args: Parameters<GitHubPRManager["getPrMessage"]>) {
     return this.prManager.getPrMessage(...args);
+  }
+
+  /**
+   * Returns the `data` stored by `sendPrMessage` under `key` on this PR, validated with `schema`
+   * (e.g. a zod schema), or `null` if there is no such comment or it holds no data.
+   * Throws if the stored data does not match `schema`.
+   */
+  getPrMessageData<T>(args: GetPrMessageDataArgs<T>) {
+    return this.prManager.getPrMessageData(args);
   }
 
   /**
@@ -199,10 +254,26 @@ export class GitHubClient {
 
   /**
    * Create, update, or get a check run (the "status checks" shown on a PR/commit), dispatched
-   * by `args.action`.
+   * by `args.action`. `get` returns `null` when no check run with that name exists.
+   *
+   * `owner` and `repository` default to `GITHUB_REPOSITORY`.
    */
-  statusCheck(...args: Parameters<GitHubPRManager["statusCheck"]>) {
-    return this.prManager.statusCheck(...args);
+  statusCheck(args: StatusCheckCreateArgs): Promise<CheckRunData>;
+  statusCheck(args: StatusCheckUpdateArgs): Promise<CheckRunData>;
+  statusCheck(args: StatusCheckGetArgs): Promise<CheckRunData | null>;
+  statusCheck(args: StatusCheckArgs): Promise<CheckRunData | null>;
+  statusCheck(args: StatusCheckArgs) {
+    return this.prManager.statusCheck(args);
+  }
+
+  /**
+   * Creates an `in_progress` check run and returns a handle to `update` and `complete` it.
+   * `complete` never throws, so it can run in a `finally` block.
+   *
+   * `owner` and `repository` default to `GITHUB_REPOSITORY`.
+   */
+  startCheckRun(...args: Parameters<GitHubPRManager["startCheckRun"]>) {
+    return this.prManager.startCheckRun(...args);
   }
 
   /**

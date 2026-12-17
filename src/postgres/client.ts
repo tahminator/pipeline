@@ -4,6 +4,8 @@ import type { PostgresInternalState, PostgresState } from "./types";
 
 import { Utils } from "../utils";
 
+type ContainerState = Omit<PostgresInternalState, "port" | "url">;
+
 export class LocalPostgresClient {
   private static readonly MIN_VERSION = 16;
 
@@ -36,21 +38,22 @@ export class LocalPostgresClient {
    * ```
    */
   static async create(state: PostgresState): Promise<LocalPostgresClient> {
-    const iState: PostgresInternalState = {
+    const container: ContainerState = {
       ...state,
       version: this.resolveVersion(state.version),
       user: "postgres",
       password: "postgres",
-      port: 5432,
       host: "127.0.0.1",
       dockerName: `local-db-${randomUUIDv7()}`,
     };
 
-    const hostPort = await this.launch(iState);
-    iState.port = hostPort;
-    await this.waitUntilReady(iState);
+    const port = await this.launch(container);
+    await this.waitUntilReady(container);
 
-    return new this(iState);
+    const { user, password, host, database } = container;
+    const url = `postgresql://${encodeURIComponent(user)}:${encodeURIComponent(password)}@${host}:${port}/${encodeURIComponent(database)}?sslmode=disable`;
+
+    return new this({ ...container, port, url });
   }
 
   private static resolveVersion(version: PostgresState["version"]): string {
@@ -69,7 +72,7 @@ export class LocalPostgresClient {
     return resolved;
   }
 
-  private static async launch(iState: PostgresInternalState): Promise<number> {
+  private static async launch(iState: ContainerState): Promise<number> {
     await $`docker run -d \
         --name ${iState.dockerName} \
         -e POSTGRES_USER=${iState.user} \
@@ -88,7 +91,7 @@ export class LocalPostgresClient {
     return Number(match[1]);
   }
 
-  private static async waitUntilReady(iState: PostgresInternalState) {
+  private static async waitUntilReady(iState: ContainerState) {
     console.log(`Waiting for ${iState.dockerName} to become ready.`);
 
     const attempts = 30;

@@ -30,3 +30,5 @@ export const kustomizeSchema = z.object({
     )
     .optional(),
 });
+
+export type Kustomization = z.infer<typeof kustomizeSchema>;

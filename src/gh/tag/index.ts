@@ -4,6 +4,34 @@ import semver from "semver";
 
 import type { OwnerString, RepoString } from "../../types";
 
+import { resolveRepository } from "../repository";
+
+export type GetLatestTagArgs = {
+  /**
+   * Only consider tags that start with this prefix, e.g. `"cal/"` for `cal/1.2.3`.
+   * The prefix is stripped from the returned version.
+   */
+  prefix?: string;
+  repositoryOverride?: [OwnerString, RepoString];
+};
+
+export type CreateTagArgs = {
+  nextTag: string;
+  repositoryOverride?: [OwnerString, RepoString];
+} & (
+  | {
+      /**
+       * Tag this existing commit instead of committing the working tree.
+       */
+      sha: string;
+      onPreTagCreate?: never;
+    }
+  | {
+      sha?: never;
+      onPreTagCreate?: (tag: string) => Promise<void>;
+    }
+);
+
 export class GitHubTagManager {
   constructor(
     private readonly client: Octokit,
@@ -19,23 +47,27 @@ export class GitHubTagManager {
   }
 
   async getLatestTag({
+    prefix = "",
     repositoryOverride,
-  }: {
-    repositoryOverride?: [OwnerString, RepoString];
-  } = {}): Promise<string | null> {
-    const [owner, repo] = this.parseRepository(repositoryOverride);
+  }: GetLatestTagArgs = {}): Promise<string | null> {
+    const [owner, repo] = resolveRepository(repositoryOverride);
 
-    const { data: tags } = await this.client.rest.repos.listTags({
+    const tags = await this.client.paginate(this.client.rest.repos.listTags, {
       owner,
       repo,
+      per_page: 100,
     });
 
     return (
       tags
-        .map((t) => t.name)
-        .filter((tag) => {
-          const parsed = semver.parse(tag);
-          return parsed && parsed.prerelease.length === 0;
+        .flatMap(({ name }) => {
+          if (!name.startsWith(prefix)) {
+            return [];
+          }
+
+          const version = name.slice(prefix.length);
+          const parsed = semver.parse(version);
+          return parsed && parsed.prerelease.length === 0 ? [version] : [];
         })
         .sort(semver.rcompare)[0] ?? null
     );
@@ -44,16 +76,42 @@ export class GitHubTagManager {
   async createTag({
     nextTag,
     repositoryOverride,
+    sha,
     onPreTagCreate,
-  }: {
-    nextTag: string;
-    repositoryOverride?: [OwnerString, RepoString];
-    onPreTagCreate?: (tag: string) => Promise<void>;
-  }): Promise<void> {
+  }: CreateTagArgs): Promise<void> {
     this.checkToken();
 
-    const [owner, repo] = this.parseRepository(repositoryOverride);
+    const [owner, repo] = resolveRepository(repositoryOverride);
 
+    await this.client.rest.git.createRef({
+      owner,
+      repo,
+      ref: `refs/tags/${nextTag}`,
+      sha:
+        sha ??
+        (await this.commitWorkingTree({
+          owner,
+          repo,
+          nextTag,
+          onPreTagCreate,
+        })),
+    });
+  }
+
+  /**
+   * Commits the local working-tree changes on top of the default branch head and returns the new commit sha.
+   */
+  private async commitWorkingTree({
+    owner,
+    repo,
+    nextTag,
+    onPreTagCreate,
+  }: {
+    owner: string;
+    repo: string;
+    nextTag: string;
+    onPreTagCreate?: (tag: string) => Promise<void>;
+  }): Promise<string> {
     const { data: repository } = await this.client.rest.repos.get({
       owner,
       repo,
@@ -66,7 +124,7 @@ export class GitHubTagManager {
     });
 
     if (onPreTagCreate) {
-      await onPreTagCreate?.(nextTag);
+      await onPreTagCreate(nextTag);
     }
 
     const { stdout } = await $`git status --porcelain`.quiet();
@@ -76,7 +134,7 @@ export class GitHubTagManager {
       .map((line) => line.slice(3).trim())
       .filter(Boolean);
 
-    const sha = await this.createBlob({
+    const tree = await this.createTree({
       owner,
       repo,
       changedFiles,
@@ -87,41 +145,14 @@ export class GitHubTagManager {
       owner,
       repo,
       message: `${nextTag}`,
-      tree: sha,
+      tree,
       parents: [branch.commit.sha],
     });
 
-    await this.client.rest.git.createRef({
-      owner,
-      repo,
-      ref: `refs/tags/${nextTag}`,
-      sha: commit.sha,
-    });
+    return commit.sha;
   }
 
-  private parseRepository(repositoryOverride: [string, string] | undefined) {
-    if (repositoryOverride) {
-      return [repositoryOverride[0], repositoryOverride[1]] as [
-        OwnerString,
-        RepoString,
-      ];
-    }
-
-    const repositoryEnv = (() => {
-      const v = process.env.GITHUB_REPOSITORY;
-      return v;
-    })();
-
-    if (!repositoryEnv) {
-      throw new Error(
-        "GITHUB_REPOSITORY not found in environment and no explicit github repository override defined",
-      );
-    }
-
-    return repositoryEnv.split("/") as [OwnerString, RepoString];
-  }
-
-  private async createBlob({
+  private async createTree({
     owner,
     repo,
     baseSha,

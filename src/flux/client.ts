@@ -5,6 +5,7 @@ import path from "node:path";
 
 import type { GitHubClient } from "../gh";
 
+import { GitClient } from "../git";
 import { findFluxKustomizations } from "./discover";
 import { formatFluxDiff, type FormatFluxDiffOpts, label } from "./format";
 import { objectKey, renderKustomization, type RenderedObject } from "./render";
@@ -109,7 +110,11 @@ export class FluxClient {
     const workdir = await mkdtemp(path.join(tmpdir(), "flux-diff-"));
     const baseRoot = path.join(workdir, "base");
 
-    await $`git -C ${root} fetch --depth=1 origin ${baseRef}`.quiet().nothrow();
+    if (!(await GitClient.create({ cwd: root }).ensureCommit(baseRef))) {
+      throw new Error(
+        `Commit ${baseRef} is not available locally or on origin`,
+      );
+    }
     await $`git -C ${root} worktree add --detach ${baseRoot} ${baseRef}`.quiet();
 
     try {
