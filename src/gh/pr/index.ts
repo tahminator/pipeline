@@ -1,4 +1,4 @@
-import type { Octokit } from "@octokit/rest";
+import type { Octokit, RestEndpointMethodTypes } from "@octokit/rest";
 
 import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
@@ -7,11 +7,16 @@ import yaml from "yaml";
 import type { Environment, OwnerString, RepoString } from "../../types";
 
 import { Utils } from "../../utils";
-import { kustomizeSchema } from "./schema";
+import { resolveRepositoryArgs, type RepositoryArgs } from "../repository";
+import { GitHubCheckRun } from "./check-run";
+import { kustomizeSchema, type Kustomization } from "./schema";
 
-type CheckRunStatus = "queued" | "in_progress" | "completed";
+/** GitHub rejects comment bodies above 65536 characters. */
+const MAX_COMMENT_LENGTH = 65_536;
 
-type CheckRunConclusion =
+export type CheckRunStatus = "queued" | "in_progress" | "completed";
+
+export type CheckRunConclusion =
   | "action_required"
   | "cancelled"
   | "failure"
@@ -21,11 +26,14 @@ type CheckRunConclusion =
   | "stale"
   | "timed_out";
 
-type CheckRunOutput = {
+export type CheckRunOutput = {
   title: string;
   summary: string;
   text?: string;
 };
+
+export type CheckRunData =
+  RestEndpointMethodTypes["checks"]["create"]["response"]["data"];
 
 type DirectoryFile = {
   absolutePath: string;
@@ -41,41 +49,94 @@ type UploadDirectoryContentsArgs = {
   branch?: string;
 };
 
-type StatusCheckArgs =
-  | {
-      action: "create";
-      owner: string;
-      repository: string;
-      /**
-       * commit sha the check run applies to
-       */
-      sha: string;
-      name: string;
-      status?: CheckRunStatus;
-      conclusion?: CheckRunConclusion;
-      output?: CheckRunOutput;
-      detailsUrl?: string;
-    }
-  | {
-      action: "update";
-      owner: string;
-      repository: string;
-      checkRunId: number;
-      status?: CheckRunStatus;
-      conclusion?: CheckRunConclusion;
-      output?: CheckRunOutput;
-      detailsUrl?: string;
-    }
-  | {
-      action: "get";
-      owner: string;
-      repository: string;
-      /**
-       * commit sha, branch name, or tag name
-       */
-      ref: string;
-      name: string;
-    };
+export type StatusCheckCreateArgs = {
+  action: "create";
+  /**
+   * commit sha the check run applies to
+   */
+  sha: string;
+  name: string;
+  status?: CheckRunStatus;
+  conclusion?: CheckRunConclusion;
+  output?: CheckRunOutput;
+  detailsUrl?: string;
+} & RepositoryArgs;
+
+export type StatusCheckUpdateArgs = {
+  action: "update";
+  checkRunId: number;
+  status?: CheckRunStatus;
+  conclusion?: CheckRunConclusion;
+  output?: CheckRunOutput;
+  detailsUrl?: string;
+} & RepositoryArgs;
+
+export type StatusCheckGetArgs = {
+  action: "get";
+  /**
+   * commit sha, branch name, or tag name
+   */
+  ref: string;
+  name: string;
+} & RepositoryArgs;
+
+export type StatusCheckArgs =
+  | StatusCheckCreateArgs
+  | StatusCheckUpdateArgs
+  | StatusCheckGetArgs;
+
+export type StartCheckRunArgs = {
+  /**
+   * commit sha the check run applies to
+   */
+  sha: string;
+  name: string;
+  output?: CheckRunOutput;
+  detailsUrl?: string;
+} & RepositoryArgs;
+
+export type SendPrMessageArgs = {
+  prId: number;
+  message: string;
+} & RepositoryArgs &
+  (
+    | { key?: undefined; data?: never }
+    | {
+        /**
+         * When set, updates the bot comment previously sent with the same `key` on this PR
+         * instead of posting a new one, and creates it if none exists yet.
+         */
+        key: string;
+        /**
+         * JSON-serializable state stored in a hidden marker inside the comment; read it back with
+         * `getPrMessageData`. Omit it to keep the data already stored on the comment, or pass `null`
+         * to remove it.
+         */
+        data?: unknown;
+      }
+  );
+
+export type GetPrMessageArgs = {
+  prId: number;
+  key: string;
+} & RepositoryArgs;
+
+export type GetPrMessageDataArgs<T> = GetPrMessageArgs & {
+  /**
+   * Validates the stored data, e.g. a zod schema.
+   */
+  schema: { parse(data: unknown): T };
+};
+
+export type GetK8sTagArgs = {
+  imageName: string;
+  kustomizationFilePath: string;
+  manifestRepo: [OwnerString, RepoString];
+  /**
+   * branch, tag or commit to read from. Defaults to the repository's default branch.
+   */
+  ref?: string;
+};
 
 export class GitHubPRManager {
   constructor(private readonly client: Octokit) {}
@@ -182,34 +243,20 @@ export class GitHubPRManager {
       sha: ref.object.sha,
     });
 
-    const { data: file } = await this.client.rest.repos.getContent({
+    const { fileSha, doc, kustomization } = await this.readKustomization({
       owner: manifestOwner,
-      repo: manifestRepository,
+      repository: manifestRepository,
       path: kustomizationFilePath,
       ref: newBranchName,
     });
 
-    if (Array.isArray(file)) throw new Error("Unexpected file shape found");
+    this.findKustomizationImage({
+      kustomization,
+      imageName,
+      path: kustomizationFilePath,
+    }).newTag = newTag;
 
-    if (!file) throw new Error("Kustomization file not found");
-    if (file.type !== "file") throw new Error("Unexpected file type found");
-    if (!file.content) throw new Error("Kustomization file is empty");
-
-    const currentYaml = Buffer.from(file.content ?? "", "base64").toString();
-    const doc = yaml.parseDocument(currentYaml);
-
-    const yamlObj = kustomizeSchema.parse(doc.toJS());
-
-    const targetImage = yamlObj.images?.find((img) => img.name === imageName);
-
-    if (!targetImage) {
-      console.debug(yamlObj);
-      throw new Error("Target image could not be found.");
-    }
-
-    targetImage.newTag = newTag;
-
-    doc.set("images", yamlObj.images);
+    doc.set("images", kustomization.images);
 
     const updatedYaml = doc.toString();
 
@@ -219,7 +266,7 @@ export class GitHubPRManager {
       path: kustomizationFilePath,
       message: `deploy: update ${imageName} to ${newTag}`,
       content: Buffer.from(updatedYaml).toString("base64"),
-      sha: file.sha,
+      sha: fileSha,
       branch: newBranchName,
     });
 
@@ -263,17 +310,90 @@ export class GitHubPRManager {
     }
   }
 
-  async mergePr({
-    prId,
+  async getK8sTag({
+    imageName,
+    kustomizationFilePath,
+    manifestRepo,
+    ref,
+  }: GetK8sTagArgs): Promise<string> {
+    const [owner, repository] = manifestRepo;
+
+    const { kustomization } = await this.readKustomization({
+      owner,
+      repository,
+      path: kustomizationFilePath,
+      ref,
+    });
+
+    return this.findKustomizationImage({
+      kustomization,
+      imageName,
+      path: kustomizationFilePath,
+    }).newTag;
+  }
+
+  private async readKustomization({
     owner,
     repository,
-    mergeMethod = "squash",
+    path,
+    ref,
   }: {
-    prId: number;
     owner: string;
     repository: string;
-    mergeMethod?: "merge" | "squash" | "rebase";
+    path: string;
+    ref?: string;
   }) {
+    const { data: file } = await this.client.rest.repos.getContent({
+      owner,
+      repo: repository,
+      path,
+      ref,
+    });
+
+    if (Array.isArray(file)) throw new Error(`${path} is a directory`);
+    if (file.type !== "file") throw new Error(`${path} is not a file`);
+    if (!file.content) throw new Error(`${path} is empty`);
+
+    const doc = yaml.parseDocument(
+      Buffer.from(file.content, "base64").toString(),
+    );
+
+    return {
+      fileSha: file.sha,
+      doc,
+      kustomization: kustomizeSchema.parse(doc.toJS()),
+    };
+  }
+
+  private findKustomizationImage({
+    kustomization,
+    imageName,
+    path,
+  }: {
+    kustomization: Kustomization;
+    imageName: string;
+    path: string;
+  }) {
+    const image = kustomization.images?.find((img) => img.name === imageName);
+    if (!image) {
+      const found = kustomization.images?.map((img) => img.name) ?? [];
+      throw new Error(
+        `Image ${imageName} not found in ${path}. Found: ${found.join(", ") || "none"}`,
+      );
+    }
+
+    return image;
+  }
+
+  async mergePr(
+    args: {
+      prId: number;
+      mergeMethod?: "merge" | "squash" | "rebase";
+    } & RepositoryArgs,
+  ) {
+    const { prId, mergeMethod = "squash" } = args;
+    const { owner, repository } = resolveRepositoryArgs(args);
+
     await this.client.rest.pulls.merge({
       owner,
       repo: repository,
@@ -282,19 +402,16 @@ export class GitHubPRManager {
     });
   }
 
-  async statusCheck(args: StatusCheckArgs) {
+  async statusCheck(args: StatusCheckCreateArgs): Promise<CheckRunData>;
+  async statusCheck(args: StatusCheckUpdateArgs): Promise<CheckRunData>;
+  async statusCheck(args: StatusCheckGetArgs): Promise<CheckRunData | null>;
+  async statusCheck(args: StatusCheckArgs): Promise<CheckRunData | null>;
+  async statusCheck(args: StatusCheckArgs): Promise<CheckRunData | null> {
+    const { owner, repository } = resolveRepositoryArgs(args);
+
     switch (args.action) {
       case "create": {
-        const {
-          owner,
-          repository,
-          sha,
-          name,
-          status,
-          conclusion,
-          output,
-          detailsUrl,
-        } = args;
+        const { sha, name, status, conclusion, output, detailsUrl } = args;
 
         const { data } = await this.client.rest.checks.create({
           owner,
@@ -310,15 +427,7 @@ export class GitHubPRManager {
         return data;
       }
       case "update": {
-        const {
-          owner,
-          repository,
-          checkRunId,
-          status,
-          conclusion,
-          output,
-          detailsUrl,
-        } = args;
+        const { checkRunId, status, conclusion, output, detailsUrl } = args;
 
         const { data } = await this.client.rest.checks.update({
           owner,
@@ -333,7 +442,7 @@ export class GitHubPRManager {
         return data;
       }
       case "get": {
-        const { owner, repository, ref, name } = args;
+        const { ref, name } = args;
 
         const { data } = await this.client.rest.checks.listForRef({
           owner,
@@ -347,23 +456,28 @@ export class GitHubPRManager {
     }
   }
 
-  async sendPrMessage({
-    prId,
-    owner,
-    repository,
-    message,
-    key,
-  }: {
-    prId: number;
-    owner: string;
-    repository: string;
-    message: string;
-    /**
-     * When set, updates the bot comment previously sent with the same `key` on this PR
-     * instead of posting a new one, and creates it if none exists yet.
-     */
-    key?: string;
-  }) {
+  async startCheckRun(args: StartCheckRunArgs): Promise<GitHubCheckRun> {
+    const { owner, repository } = resolveRepositoryArgs(args);
+    const { sha, name, output, detailsUrl } = args;
+
+    const { id } = await this.statusCheck({
+      action: "create",
+      owner,
+      repository,
+      sha,
+      name,
+      status: "in_progress",
+      output,
+      detailsUrl,
+    });
+
+    return new GitHubCheckRun(this, { owner, repository }, id, name);
+  }
+
+  async sendPrMessage(args: SendPrMessageArgs) {
+    const { prId, message, key } = args;
+    const { owner, repository } = resolveRepositoryArgs(args);
+
     if (key === undefined) {
       const { data } = await this.client.rest.issues.createComment({
         issue_number: prId,
@@ -376,7 +490,6 @@ export class GitHubPRManager {
     }
 
     const marker = this.getPrMessageMarker(key);
-    const body = `${marker}\n${message}`;
 
     const existing = await this.findPrMessage({
       prId,
@@ -384,6 +497,27 @@ export class GitHubPRManager {
       repository,
       marker,
     });
+
+    const dataMarker = (() => {
+      if (args.data === undefined) {
+        return existing?.body?.match(this.getPrMessageDataPattern(key))?.[0];
+      }
+      if (args.data === null) {
+        return undefined;
+      }
+      const encoded = Buffer.from(JSON.stringify(args.data)).toString("base64");
+      return `<!-- pipeline-pr-message-data:${key}:${encoded} -->`;
+    })();
+
+    const body = dataMarker
+      ? `${marker}\n${message}\n${dataMarker}`
+      : `${marker}\n${message}`;
+    if (body.length > MAX_COMMENT_LENGTH) {
+      throw new Error(
+        `PR message with key "${key}" is ${body.length} characters, above GitHub's ${MAX_COMMENT_LENGTH} character limit`,
+      );
+    }
+
     if (existing) {
       return this.editPrMessage({
         commentId: existing.id,
@@ -403,23 +537,44 @@ export class GitHubPRManager {
     return data;
   }
 
-  async getPrMessage({
-    prId,
-    owner,
-    repository,
-    key,
-  }: {
-    prId: number;
-    owner: string;
-    repository: string;
-    key: string;
-  }) {
+  async getPrMessage(args: GetPrMessageArgs) {
+    const { owner, repository } = resolveRepositoryArgs(args);
+
     return this.findPrMessage({
-      prId,
+      prId: args.prId,
       owner,
       repository,
-      marker: this.getPrMessageMarker(key),
+      marker: this.getPrMessageMarker(args.key),
     });
+  }
+
+  async getPrMessageData<T>(args: GetPrMessageDataArgs<T>): Promise<T | null> {
+    const comment = await this.getPrMessage(args);
+    const encoded = comment?.body?.match(
+      this.getPrMessageDataPattern(args.key),
+    )?.[1];
+    if (encoded === undefined) {
+      return null;
+    }
+
+    const data: unknown = JSON.parse(
+      Buffer.from(encoded, "base64").toString("utf-8"),
+    );
+
+    try {
+      return args.schema.parse(data);
+    } catch (e) {
+      throw new Error(
+        `PR message data for key "${args.key}" does not match the schema`,
+        { cause: e },
+      );
+    }
+  }
+
+  private getPrMessageDataPattern(key: string) {
+    return new RegExp(
+      `<!-- pipeline-pr-message-data:${RegExp.escape(key)}:([A-Za-z0-9+/=]*) -->`,
+    );
   }
 
   private getPrMessageMarker(key: string) {
@@ -460,17 +615,15 @@ export class GitHubPRManager {
     return null;
   }
 
-  async editPrMessage({
-    commentId,
-    owner,
-    repository,
-    message,
-  }: {
-    commentId: number;
-    owner: string;
-    repository: string;
-    message: string;
-  }) {
+  async editPrMessage(
+    args: {
+      commentId: number;
+      message: string;
+    } & RepositoryArgs,
+  ) {
+    const { commentId, message } = args;
+    const { owner, repository } = resolveRepositoryArgs(args);
+
     const { data } = await this.client.rest.issues.updateComment({
       comment_id: commentId,
       owner,

@@ -14,4 +14,8 @@ export interface PostgresInternalState extends PostgresState {
   user: string;
   password: string;
   dockerName: string;
+  /**
+   * `postgresql://` connection URL with `sslmode=disable`, e.g. for golang-migrate.
+   */
+  url: string;
 }

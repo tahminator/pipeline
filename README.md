@@ -251,7 +251,9 @@ import {
   DockerClient,
   FluxClient,
   EnvClient,
+  GitClient,
   GitHubClient,
+  MigrateClient,
   NPMClient,
   ProtobufCompilerBackend,
   ProtobufCompilerClient,
@@ -281,7 +283,9 @@ Jump to client documentation
 - [`EnvClient`](#envclient)
 - [`PulumiClient`](#pulumiclient)
 - [`VersioningClient`](#versioningclient)
+- [`GitClient`](#gitclient)
 - [`LocalPostgresClient`](#localpostgresclient)
+- [`MigrateClient`](#migrateclient)
 - [`LocalRedisClient`](#localredisclient)
 
 <!-- tocstop -->
@@ -310,6 +314,9 @@ const client = await GitHubClient.createWithGithubAppToken({
   installationId: process.env.GH_INSTALLATION_ID!,
 });
 
+// same as above, reading _GITHUB_APP_APP_ID, _GITHUB_APP_INSTALLATION_ID and _GITHUB_APP_PEM_CONTENT
+const envClient = await GitHubClient.createWithGithubAppTokenFromEnv();
+
 // output to env.GITHUB_OUTPUT to re-use outputs across steps, jobs, outputs, etc.
 // Hover over type in IDE to see more details
 await client.outputToGithubOutput({
@@ -329,6 +336,14 @@ await client.updateK8sTagWithPR({
   manifestRepo: ["tahminator", "infra"],
   // optional: max PR merge attempts (2s apart) before throwing; defaults to 10
   mergeAttempts: 10,
+});
+
+// reads the current tag of an image from the manifest repo; throws if the image is not listed
+const currentTag = await client.getK8sTag({
+  imageName: "tahminator/my-service",
+  kustomizationFilePath: "apps/prod/kustomization.yaml",
+  manifestRepo: ["tahminator", "infra"],
+  ref: "main", // optional; defaults to the default branch
 });
 
 // posts a new comment and returns it; keep `id` to edit it later
@@ -365,6 +380,41 @@ const existing = await client.getPrMessage({
   key: "deploy-status",
 });
 
+// `owner` and `repository` can be omitted on PR comment and check run methods; they default to GITHUB_REPOSITORY.
+// with `key`, `data` stores JSON state in a hidden marker inside the comment.
+// later sends without `data` keep the stored state; `data: null` removes it
+await client.sendPrMessage({
+  prId: 123,
+  key: "try-state",
+  message: "Deployed to staging.",
+  data: { previousTag: "a70ee0e" },
+});
+
+// reads `data` back, validated with any schema exposing `parse` (e.g. zod); null if nothing is stored
+const state = await client.getPrMessageData({
+  prId: 123,
+  key: "try-state",
+  schema: z.object({ previousTag: z.string() }),
+});
+
+// check runs: `complete` never throws, so it is safe in `finally`
+const run = await client.startCheckRun({ sha: headSha, name: "deploy" });
+try {
+  await run.update({ output: { title: "Deploying", summary: "..." } });
+  // ...
+  await run.complete({ conclusion: "success" });
+} catch (e) {
+  await run.complete({ conclusion: "failure" });
+  throw e;
+}
+
+// lower-level: `create`/`update` return the check run, `get` returns it or null
+const check = await client.statusCheck({
+  action: "get",
+  ref: headSha,
+  name: "deploy",
+});
+
 // uploads files as an artifact of the current workflow run; returns { id, url }
 // requires the Actions runtime token, which the setup action exposes
 await client.uploadArtifact({
@@ -390,6 +440,16 @@ const nextTag =
       // you can write you own logic here if you would like
     },
   });
+
+// tag an existing commit, e.g. per app in a monorepo with `cal/1.2.3` style tags
+const version = await versioning.next(undefined, {
+  prefix: "cal/",
+  initialVersion: "2.0.0",
+});
+await client.createTag({
+  nextTag: `cal/${version}`,
+  sha: process.env.GITHUB_SHA!,
+});
 ```
 
 ```ts
@@ -471,6 +531,26 @@ await client.promoteDockerImage({
   repository: "my-service",
   originalTag: "sha-abc123",
   newGithubTags: ["staging", "1.2.3"],
+});
+```
+
+Docker Hub lookups are static and need no login, so they only see public repositories:
+
+```ts
+// false on 404; rate limits and other failures throw
+const exists = await DockerClient.imageTagExists({
+  namespace: "tahminator",
+  repository: "my-service",
+  tag: "sha-abc123",
+});
+
+// polls until the tag exists, retrying through lookup errors; throws after `attempts`
+await DockerClient.waitForImageTag({
+  namespace: "tahminator",
+  repository: "my-service",
+  tag: "sha-abc123",
+  attempts: 30, // default
+  intervalMs: 10_000, // default
 });
 ```
 
@@ -691,6 +771,12 @@ if (await Utils.isCmdAvailable("gh")) {
 // ----- required -----
 const token = Utils.required(process.env.GITHUB_TOKEN); // will throw if null or undefined
 
+// throws once, naming every missing or empty variable
+const { DOCKER_USERNAME, DOCKER_PAT } = Utils.requiredEnv([
+  "DOCKER_USERNAME",
+  "DOCKER_PAT",
+]);
+
 // ----- wait / polling -----
 const reachable = await Utils.waitUntil({
   predicate: async () => await Utils.isCmdAvailable("docker"),
@@ -713,6 +799,7 @@ Available Utils APIs:
 - `Utils.isCmdAvailable(cmd: string): Promise<boolean>`
 - `Utils.waitUntil({ predicate, attempts?, intervalMs? }): Promise<boolean>`
 - `Utils.required<T>(value: T | null | undefined): T`
+- `Utils.requiredEnv(names: readonly K[], env = process.env): Record<K, string>`
 - `Utils.SemVer.validate(version: string | semver.SemVer): boolean`
 - `Utils.Log.isDebug: boolean` (`true` when `DEBUG=true`)
 - `Utils.Colors.<formatter>(s: string): string`
@@ -790,7 +877,15 @@ const versioning = new VersioningClient(gh, VersionUpdatingStrategy.JSTS);
 
 // if your repo has no tags yet, this will return `1.0.0`
 // if `baseVersion` is provided, its patch number must be `0` (e.g. `1.5.0`)
+// throws if the latest tag already has a higher major/minor than `baseVersion`
 const next = await versioning.next("1.5.0");
+
+// only consider `cal/x.y.z` tags; returns the version without the prefix.
+// `initialVersion` is used when no such tag exists yet (instead of `1.0.0`)
+const nextCal = await versioning.next(undefined, {
+  prefix: "cal/",
+  initialVersion: "2.0.0",
+});
 
 // update versions across your repo (strategy dependent)
 await versioning.update(next);
@@ -808,6 +903,31 @@ const beta = await versioning.nextBeta(shortSha);
 if (!Utils.SemVer.validate(beta)) throw new Error("invalid beta version");
 
 await versioning.update(beta);
+```
+
+### `GitClient`
+
+Change detection in CI checkouts, including shallow ones.
+
+```ts
+const git = GitClient.create(); // or GitClient.create({ cwd: "path/in/repo" })
+
+// fetches the commit from origin (depth 1) if it is missing; returns whether it is available
+await git.ensureCommit(process.env.BASE_SHA!);
+
+// null when base is empty, missing, or all zeros (e.g. the first push of a branch).
+// fetches `base` if needed and throws if it cannot.
+// renamed files list both their old and new path
+const files = await git.changedFiles({
+  base: process.env.BASE_SHA,
+  head: "HEAD", // default
+  mergeBase: true, // optional; diff from the merge base, like a PR
+});
+
+// [{ status: "M", path }, { status: "R", path, oldPath }, ...]
+const withStatus = await git.changedFilesWithStatus({
+  base: process.env.BASE_SHA,
+});
 ```
 
 ### `LocalPostgresClient`
@@ -828,7 +948,8 @@ async function main() {
   });
 
   // get credentials
-  const { database, host, port, password, user } = pgClient.state;
+  const { database, host, port, password, user, url } = pgClient.state;
+  // `url` is `postgresql://postgres:postgres@127.0.0.1:<port>/<database>?sslmode=disable`
 
   await $.env({
     ...process.env,
@@ -844,6 +965,25 @@ async function main() {
 }
 
 await main();
+```
+
+### `MigrateClient`
+
+Wraps the [golang-migrate](https://github.com/golang-migrate/migrate) CLI (`INSTALL_MIGRATE: "true"` in the setup action).
+
+```ts
+await using pgClient = await LocalPostgresClient.create({ database: "app" });
+
+const migrate = await MigrateClient.create({
+  path: "./migrations",
+  databaseUrl: pgClient.state.url,
+});
+
+// { version: null, dirty: false } before any migration has run
+const { version, dirty } = await migrate.version();
+
+// migrate up or down to a version, e.g. to roll back
+await migrate.goto(3);
 ```
 
 ### `LocalRedisClient`

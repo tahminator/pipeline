@@ -27,6 +27,91 @@ export class DockerClient {
   }
 
   /**
+   * Checks whether `namespace/repository:tag` exists on Docker Hub. Does not need `create()`,
+   * but only sees public repositories.
+   *
+   * Returns `false` only when Docker Hub answers 404; other failures (rate limits, outages) throw.
+   */
+  static async imageTagExists({
+    namespace,
+    repository,
+    tag,
+  }: {
+    namespace: string;
+    repository: string;
+    tag: string;
+  }): Promise<boolean> {
+    const res = await fetch(
+      `https://hub.docker.com/v2/namespaces/${encodeURIComponent(namespace)}/repositories/${encodeURIComponent(repository)}/tags/${encodeURIComponent(tag)}`,
+    );
+    await res.body?.cancel();
+
+    if (res.status === 404) {
+      return false;
+    }
+    if (!res.ok) {
+      throw new Error(
+        `Docker Hub lookup of ${namespace}/${repository}:${tag} failed: ${res.status} ${res.statusText}`,
+      );
+    }
+    return true;
+  }
+
+  /**
+   * Polls Docker Hub until `namespace/repository:tag` exists, retrying through lookup failures.
+   * Throws once `attempts` run out. Does not need `create()`, but only sees public repositories.
+   */
+  static async waitForImageTag({
+    namespace,
+    repository,
+    tag,
+    attempts = 30,
+    intervalMs = 10_000,
+  }: {
+    namespace: string;
+    repository: string;
+    tag: string;
+    /**
+     * @default 30
+     */
+    attempts?: number;
+    /**
+     * @default 10_000
+     */
+    intervalMs?: number;
+  }): Promise<void> {
+    const image = `${namespace}/${repository}:${tag}`;
+    let lastError: unknown;
+
+    const found = await Utils.waitUntil({
+      attempts,
+      intervalMs,
+      predicate: async (attempt) => {
+        try {
+          if (await this.imageTagExists({ namespace, repository, tag })) {
+            return true;
+          }
+          console.log(`Waiting for ${image}... (${attempt}/${attempts})`);
+        } catch (e) {
+          lastError = e;
+          console.warn(
+            `Failed to look up ${image} (${attempt}/${attempts}):`,
+            e,
+          );
+        }
+        return false;
+      },
+    });
+
+    if (!found) {
+      throw new Error(
+        `${image} was not found on Docker Hub after ${attempts} attempts`,
+        { cause: lastError },
+      );
+    }
+  }
+
+  /**
    * Will lookup the Docker Hub image of `originalTag` & add `newGithubTags` to it.
    */
   async promoteDockerImage({

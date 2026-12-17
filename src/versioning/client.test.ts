@@ -103,3 +103,60 @@ test("next throws when baseVersion has a non-zero patch number", async () => {
     "baseVersion has a non-zero patch number.",
   );
 });
+
+test("next throws when latest tag has a higher major/minor than baseVersion", async () => {
+  const githubClient = {
+    getLatestTag: async () => "2.1.4",
+  } as unknown as GitHubClient;
+  const client = new VersioningClient(
+    githubClient,
+    VersionUpdatingStrategy.NONE,
+  );
+
+  expect(client.next("2.0.0")).rejects.toThrow(
+    "latest tag 2.1.4 is newer than baseVersion 2.0.0",
+  );
+});
+
+test("next returns initialVersion when no tag matches the prefix", async () => {
+  const getLatestTag = async (_args?: { prefix?: string }) => null;
+  const spy = spyOn({ getLatestTag }, "getLatestTag");
+  const githubClient = { getLatestTag: spy } as unknown as GitHubClient;
+  const client = new VersioningClient(
+    githubClient,
+    VersionUpdatingStrategy.NONE,
+  );
+
+  expect(
+    await client.next(undefined, { prefix: "cal/", initialVersion: "2.0.0" }),
+  ).toBe("2.0.0");
+  expect(spy).toHaveBeenCalledWith({ prefix: "cal/" });
+});
+
+test("next bumps the latest prefixed tag instead of using initialVersion", async () => {
+  const githubClient = {
+    getLatestTag: async () => "2.0.4",
+  } as unknown as GitHubClient;
+  const client = new VersioningClient(
+    githubClient,
+    VersionUpdatingStrategy.NONE,
+  );
+
+  expect(
+    await client.next(undefined, { prefix: "cal/", initialVersion: "2.0.0" }),
+  ).toBe("2.0.5");
+});
+
+test("next rejects baseVersion and initialVersion together", async () => {
+  const githubClient = {
+    getLatestTag: async () => null,
+  } as unknown as GitHubClient;
+  const client = new VersioningClient(
+    githubClient,
+    VersionUpdatingStrategy.NONE,
+  );
+
+  expect(client.next("2.0.0", { initialVersion: "2.0.0" })).rejects.toThrow(
+    "Pass either baseVersion or initialVersion, not both.",
+  );
+});

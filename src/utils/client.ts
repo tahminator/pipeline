@@ -1,6 +1,7 @@
 import { decodeBase64EncodedString } from "./b64";
 import { isCmdAvailable } from "./cmd";
 import { Colors } from "./colors";
+import { requiredEnv } from "./env";
 import { Log } from "./log";
 import { SemVer } from "./semver";
 import { generateShortId } from "./short";
@@ -33,5 +34,12 @@ export class Utils {
 
   static required<T>(...args: Parameters<typeof required<T>>) {
     return required<T>(...args);
+  }
+
+  static requiredEnv<const K extends string>(
+    names: readonly K[],
+    env?: Record<string, string | undefined>,
+  ): Record<K, string> {
+    return requiredEnv(names, env);
   }
 }
