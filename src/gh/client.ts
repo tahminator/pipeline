@@ -191,6 +191,15 @@ export class GitHubClient {
     return this.prManager.getK8sTag(...args);
   }
 
+  getPr(...args: Parameters<GitHubPRManager["getPr"]>) {
+    return this.prManager.getPr(...args);
+  }
+
+  /** Omitted fields are left unchanged. */
+  editPr(...args: Parameters<GitHubPRManager["editPr"]>) {
+    return this.prManager.editPr(...args);
+  }
+
   /**
    * Posts a comment on a PR and returns it.
    *

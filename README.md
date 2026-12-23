@@ -454,6 +454,17 @@ await client.createTag({
 });
 ```
 
+Read or edit the PR itself. Omitted fields are left unchanged.
+
+```ts
+const pr = await client.getPr({ prId: 123 });
+
+await client.editPr({
+  prId: 123,
+  body: `${pr.body}\n\nDeployed to staging`,
+});
+```
+
 ```ts
 // client cannot do most automations without getting skipped by CICD, but it can do many read operations and all CI operations just fine
 // uses GH_TOKEN from env
