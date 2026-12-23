@@ -95,6 +95,16 @@ export type StartCheckRunArgs = {
   detailsUrl?: string;
 } & RepositoryArgs;
 
+export type GetPrArgs = {
+  prId: number;
+} & RepositoryArgs;
+
+export type EditPrArgs = {
+  prId: number;
+  title?: string;
+  body?: string;
+} & RepositoryArgs;
+
 export type SendPrMessageArgs = {
   prId: number;
   message: string;
@@ -383,6 +393,33 @@ export class GitHubPRManager {
     }
 
     return image;
+  }
+
+  async getPr(args: GetPrArgs) {
+    const { owner, repository } = resolveRepositoryArgs(args);
+
+    const { data } = await this.client.rest.pulls.get({
+      owner,
+      repo: repository,
+      pull_number: args.prId,
+    });
+
+    return data;
+  }
+
+  async editPr(args: EditPrArgs) {
+    const { prId, title, body } = args;
+    const { owner, repository } = resolveRepositoryArgs(args);
+
+    const { data } = await this.client.rest.pulls.update({
+      owner,
+      repo: repository,
+      pull_number: prId,
+      title,
+      body,
+    });
+
+    return data;
   }
 
   async mergePr(
