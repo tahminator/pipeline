@@ -13,6 +13,34 @@ export type GitChangedFile = {
   oldPath?: string;
 };
 
+export type GitAuthor = {
+  name: string;
+  email: string;
+};
+
+export type CommitOpts = {
+  message: string;
+  /**
+   * Paths to stage and commit. Other staged changes are left out of the commit.
+   */
+  paths: string[];
+  /**
+   * Author and committer of the commit. Defaults to the repository's git config.
+   */
+  author?: GitAuthor;
+};
+
+export type PushOpts = {
+  /**
+   * Remote branch to push `HEAD` to. Created if it does not exist.
+   */
+  branch: string;
+  /**
+   * @default "origin"
+   */
+  remote?: string;
+};
+
 export type ChangedFilesOpts = {
   /**
    * Commit sha to diff against. Empty, missing, or all-zero (GitHub's "no previous commit")
@@ -90,6 +118,35 @@ export class GitClient {
     }
 
     return files;
+  }
+
+  /**
+   * Stages `paths` and commits them, returning the new commit sha, or `null` when `paths` have
+   * no changes to commit.
+   */
+  async commit({ message, paths, author }: CommitOpts): Promise<string | null> {
+    await $`git -C ${this.cwd} add -A -- ${paths}`.quiet();
+
+    const { exitCode } =
+      await $`git -C ${this.cwd} diff --cached --quiet -- ${paths}`
+        .quiet()
+        .nothrow();
+    if (exitCode === 0) {
+      return null;
+    }
+
+    const identity = author
+      ? ["-c", `user.name=${author.name}`, "-c", `user.email=${author.email}`]
+      : [];
+    await $`git -C ${this.cwd} ${identity} commit -q -m ${message} -- ${paths}`.quiet();
+    return (await $`git -C ${this.cwd} rev-parse HEAD`.quiet().text()).trim();
+  }
+
+  /**
+   * Pushes `HEAD` to `branch` on `remote`. Rejected if the push would not fast-forward.
+   */
+  async push({ branch, remote = "origin" }: PushOpts): Promise<void> {
+    await $`git -C ${this.cwd} push -q ${remote} ${`HEAD:refs/heads/${branch}`}`.quiet();
   }
 
   private async diff(
