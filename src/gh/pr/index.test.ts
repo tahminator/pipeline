@@ -191,3 +191,34 @@ test("check run complete reports failures as a warning instead of throwing", asy
     log.mockRestore();
   }
 });
+
+test("createPr targets the default branch unless a base is given", async () => {
+  const create = mock(async (args: unknown) => ({ data: args }));
+  const get = mock(async () => ({ data: { default_branch: "trunk" } }));
+  const manager = new GitHubPRManager({
+    rest: { pulls: { create }, repos: { get } },
+  } as unknown as Octokit);
+
+  await manager.createPr({ head: "feature", title: "t" });
+  await manager.createPr({ head: "feature", base: "release", title: "t" });
+
+  expect(create.mock.calls.map(([args]) => args)).toEqual([
+    {
+      owner: "tahminator",
+      repo: "monorepo",
+      head: "feature",
+      base: "trunk",
+      title: "t",
+      body: undefined,
+    },
+    {
+      owner: "tahminator",
+      repo: "monorepo",
+      head: "feature",
+      base: "release",
+      title: "t",
+      body: undefined,
+    },
+  ]);
+  expect(get).toHaveBeenCalledTimes(1);
+});

@@ -195,6 +195,15 @@ export class GitHubClient {
     return this.prManager.getPr(...args);
   }
 
+  /**
+   * Opens a PR from `head` into `base`, which defaults to the repository's default branch.
+   *
+   * `owner` and `repository` default to `GITHUB_REPOSITORY`.
+   */
+  createPr(...args: Parameters<GitHubPRManager["createPr"]>) {
+    return this.prManager.createPr(...args);
+  }
+
   /** Omitted fields are left unchanged. */
   editPr(...args: Parameters<GitHubPRManager["editPr"]>) {
     return this.prManager.editPr(...args);

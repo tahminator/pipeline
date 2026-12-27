@@ -99,6 +99,19 @@ export type GetPrArgs = {
   prId: number;
 } & RepositoryArgs;
 
+export type CreatePrArgs = {
+  /**
+   * Branch with the changes.
+   */
+  head: string;
+  /**
+   * Branch to merge into. Defaults to the repository's default branch.
+   */
+  base?: string;
+  title: string;
+  body?: string;
+} & RepositoryArgs;
+
 export type EditPrArgs = {
   prId: number;
   title?: string;
@@ -402,6 +415,27 @@ export class GitHubPRManager {
       owner,
       repo: repository,
       pull_number: args.prId,
+    });
+
+    return data;
+  }
+
+  async createPr(args: CreatePrArgs) {
+    const { head, title, body } = args;
+    const { owner, repository } = resolveRepositoryArgs(args);
+
+    const base =
+      args.base ??
+      (await this.client.rest.repos.get({ owner, repo: repository })).data
+        .default_branch;
+
+    const { data } = await this.client.rest.pulls.create({
+      owner,
+      repo: repository,
+      head,
+      base,
+      title,
+      body,
     });
 
     return data;

@@ -457,6 +457,12 @@ await client.createTag({
 Read or edit the PR itself. Omitted fields are left unchanged.
 
 ```ts
+// base defaults to the repository's default branch
+const { number } = await client.createPr({
+  head: "update-config",
+  title: "Update config",
+});
+
 const pr = await client.getPr({ prId: 123 });
 
 await client.editPr({
@@ -941,6 +947,17 @@ const files = await git.changedFiles({
 const withStatus = await git.changedFilesWithStatus({
   base: process.env.BASE_SHA,
 });
+
+// stages and commits only `paths`; null when they have no changes.
+// author defaults to the repository's git config
+const sha = await git.commit({
+  message: "Update config",
+  paths: ["config.yaml"],
+  author: { name: "bot", email: "bot@example.com" },
+});
+
+// pushes HEAD to the branch, creating it if needed; fails on non-fast-forward
+await git.push({ branch: "update-config" });
 ```
 
 ### `LocalPostgresClient`
