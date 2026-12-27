@@ -4,7 +4,8 @@ import yaml from "yaml";
 import type { EnvClientReadOpts } from "../types";
 import type { IEnvClientStrategy } from "./types";
 
-const validScalarTypes = ["string", "number", "boolean"] as const;
+// integers are parsed as bigint so large ids keep their exact digits
+const validScalarTypes = ["string", "number", "bigint", "boolean"] as const;
 
 export class SopsEnvClientStrategy implements IEnvClientStrategy {
   /**
