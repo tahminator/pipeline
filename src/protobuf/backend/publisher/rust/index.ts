@@ -1,6 +1,7 @@
 import { $ } from "bun";
 import { mkdir, readdir, writeFile } from "node:fs/promises";
 import path from "node:path";
+import z from "zod";
 
 import type {
   ProtobufArtifactKeeperBackend,
@@ -8,7 +9,10 @@ import type {
 } from "../../../types";
 
 import { DEFAULT_PROST_VERSION, TONIC_VERSION } from "../../../versions";
+import { fetchRegistryFile } from "../registry";
 import { createRustLibrary } from "./library";
+
+const SparseIndexEntry = z.object({ vers: z.string() });
 
 /**
  * Publish generated Rust code as a Cargo crate.
@@ -21,6 +25,29 @@ import { createRustLibrary } from "./library";
  */
 export class ArtifactKeeperRustPublisher {
   constructor(private readonly config: ProtobufArtifactKeeperBackend) {}
+
+  /** Whether the crate's sparse index entry already lists this version. */
+  async isPublished({
+    options,
+  }: {
+    generatedDirectory: string;
+    options: ProtobufRustTargetLanguageOptions;
+  }): Promise<boolean> {
+    // Cargo sends registry tokens as the raw Authorization header.
+    const response = await fetchRegistryFile(
+      `${this.registryUrl}/${this.indexPath(options.crateName)}`,
+      this.config.token,
+    );
+    if (!response) return false;
+
+    return (await response.text())
+      .split("\n")
+      .filter(Boolean)
+      .some(
+        (line) =>
+          SparseIndexEntry.parse(JSON.parse(line)).vers === options.version,
+      );
+  }
 
   async publish({
     generatedDirectory,
@@ -110,7 +137,28 @@ tonic-prost = "${TONIC_VERSION}"
 `;
   }
 
+  /*
+   * Sparse index file path for a crate, as defined by Cargo:
+   * 1/<name>, 2/<name>, 3/<first char>/<name>, else <ab>/<cd>/<name>.
+   */
+  private indexPath(crateName: string): string {
+    const name = crateName.toLowerCase();
+    switch (name.length) {
+      case 1:
+      case 2:
+        return `${name.length}/${name}`;
+      case 3:
+        return `3/${name[0]}/${name}`;
+      default:
+        return `${name.slice(0, 2)}/${name.slice(2, 4)}/${name}`;
+    }
+  }
+
+  private get registryUrl(): string {
+    return `${this.config.url.replace(/\/$/, "")}/cargo/cargo`;
+  }
+
   private get indexUrl(): string {
-    return `sparse+${this.config.url.replace(/\/$/, "")}/cargo/cargo/`;
+    return `sparse+${this.registryUrl}/`;
   }
 }

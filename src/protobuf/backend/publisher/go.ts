@@ -10,6 +10,7 @@ import type {
 } from "../../types";
 
 import { isCmdAvailable } from "../../../utils/cmd";
+import { basicAuthorization, registryFileExists } from "./registry";
 
 type GoModule = {
   modulePath: string;
@@ -36,6 +37,24 @@ type GoModuleArtifact = {
  */
 export class ArtifactKeeperGoPublisher {
   constructor(private readonly config: ProtobufArtifactKeeperBackend) {}
+
+  /** Whether the module's go.mod for this version is already on the Go proxy. */
+  async isPublished({
+    generatedDirectory,
+    options,
+  }: {
+    generatedDirectory: string;
+    options: ProtobufGoTargetLanguageOptions;
+  }): Promise<boolean> {
+    const module: GoModule = {
+      modulePath: await this.inferModulePath(generatedDirectory),
+      version: this.normalizeVersion(options.version),
+    };
+    return await registryFileExists(
+      this.artifactUrl(module, "mod"),
+      basicAuthorization(this.config),
+    );
+  }
 
   async publish({
     generatedDirectory,
@@ -222,14 +241,10 @@ export class ArtifactKeeperGoPublisher {
     module: GoModule,
     artifact: GoModuleArtifact,
   ): Promise<void> {
-    const url = `${this.repositoryUrl}/${this.escapeProxyPath(module.modulePath)}/@v/${this.escapeProxyPath(module.version)}.${artifact.extension}`;
-    const credentials = Buffer.from(
-      `${this.config.username}:${this.config.token}`,
-    ).toString("base64");
-    const response = await fetch(url, {
+    const response = await fetch(this.artifactUrl(module, artifact.extension), {
       method: "PUT",
       headers: {
-        Authorization: `Basic ${credentials}`,
+        Authorization: basicAuthorization(this.config),
         "Content-Type": artifact.contentType,
       },
       body: Bun.file(artifact.filePath),
@@ -241,6 +256,13 @@ export class ArtifactKeeperGoPublisher {
         `Go ${artifact.extension} upload failed: HTTP ${response.status}`,
       );
     }
+  }
+
+  private artifactUrl(
+    module: GoModule,
+    extension: GoModuleArtifact["extension"],
+  ): string {
+    return `${this.repositoryUrl}/${this.escapeProxyPath(module.modulePath)}/@v/${this.escapeProxyPath(module.version)}.${extension}`;
   }
 
   private archiveRoot(module: GoModule): string {

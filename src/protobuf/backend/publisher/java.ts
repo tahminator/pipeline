@@ -21,6 +21,7 @@ import {
   DEFAULT_PROTOBUF_JAVA_VERSION,
   GRPC_JAVA_VERSION,
 } from "../../versions";
+import { basicAuthorization, registryFileExists } from "./registry";
 
 /**
  * Publish generated Java code to the Maven repository in Artifact Keeper.
@@ -35,6 +36,20 @@ export class ArtifactKeeperJavaPublisher {
   static JAVA_LANGUAGE_VERSION = "17";
 
   constructor(private readonly config: ProtobufArtifactKeeperBackend) {}
+
+  /** Whether the artifact's POM for this version is already in the Maven repository. */
+  async isPublished({
+    options,
+  }: {
+    generatedDirectory: string;
+    options: ProtobufJavaTargetLanguageOptions;
+  }): Promise<boolean> {
+    const { groupId, artifactId, version } = options;
+    return await registryFileExists(
+      `${this.repositoryUrl}${groupId.split(".").join("/")}/${artifactId}/${version}/${artifactId}-${version}.pom`,
+      basicAuthorization(this.config),
+    );
+  }
 
   async publish({
     generatedDirectory,

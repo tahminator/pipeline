@@ -17,6 +17,12 @@ export interface ProtobufArtifactKeeperBackend {
   url: string;
   username: string;
   token: string;
+  /**
+   * Skip a target language whose version is already in the registry instead of failing,
+   * so re-running a publish of the same version (e.g. a CI retry) succeeds.
+   * Defaults to false.
+   */
+  skipExisting?: boolean;
 }
 
 export type ProtobufCompilerBackendConfig = ProtobufArtifactKeeperBackend;

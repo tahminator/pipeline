@@ -176,6 +176,10 @@ inputs:
     description: "Cargo packages to install, one `cargo install` invocation per line: a crate (crate@version supported) followed by optional cargo install flags, e.g. `sqlx-cli@0.9.0 --no-default-features --features postgres,rustls`. Flags apply to every crate on their line. --locked is added unless present. Binaries are cached and added to PATH."
     required: false
     default: ""
+  RUST_TOOLS:
+    description: "Comma-separated tools to install as prebuilt binaries with taiki-e/install-action, e.g. `cargo-tarpaulin@0.37.2, cargo-nextest`. Takes seconds where CARGO_PACKAGES compiles from source whenever its cache is missing. Tools without a prebuilt binary fall back to cargo-binstall. Use CARGO_PACKAGES for crates that need custom features."
+    required: false
+    default: ""
   BUN_VERSION:
     description: "Bun version to install."
     required: false
@@ -544,6 +548,12 @@ runs:
         audience: ${{ inputs.TAILSCALE_AUDIENCE }}
         tags: ${{ inputs.TAILSCALE_TAGS }}
         version: ${{ inputs.TAILSCALE_VERSION }}
+
+    - name: Install Rust tools
+      if: inputs.RUST_TOOLS != ''
+      uses: taiki-e/install-action@b36b4e6350e00acc48a8ae693c5e5a637a0b4786 # v2.91.11
+      with:
+        tool: ${{ inputs.RUST_TOOLS }}
 
     - name: Hash Cargo packages
       id: cargo-packages

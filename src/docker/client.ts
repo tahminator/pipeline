@@ -154,6 +154,13 @@ export class DockerClient {
      * Values are handed to `docker buildx build` through environment variables, so they never reach argv or disk.
      */
     secrets?: Record<string, string>;
+    /**
+     * GitHub Actions cache scope for BuildKit layers. Builds sharing a scope overwrite each other's
+     * cache, so give each image and platform its own.
+     *
+     * @default `${dockerRepository}-${platforms.join("-")}`
+     */
+    cacheScope?: string;
   }): Promise<void> {
     const {
       dockerFileLocation,
@@ -163,6 +170,10 @@ export class DockerClient {
       platforms = ["linux/amd64"],
       buildArgs = {},
       secrets = {},
+      cacheScope = `${dockerRepository}-${platforms.join("-")}`.replace(
+        /[^\w.-]+/g,
+        "-",
+      ),
     } = args;
 
     if (!tags.length) {
@@ -201,8 +212,8 @@ export class DockerClient {
     await $`docker buildx build ${buildModeFlag} \
               --platform ${platforms.join(",")} \
               --file ${dockerFileLocation} \
-              --cache-from=type=gha \
-              --cache-to=type=gha,mode=max \
+              --cache-from=type=gha,scope=${cacheScope} \
+              --cache-to=type=gha,mode=max,scope=${cacheScope} \
               ${buildArgFlags} \
               ${secretFlags} \
               --network host \

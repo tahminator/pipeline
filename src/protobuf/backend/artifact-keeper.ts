@@ -8,11 +8,20 @@ import {
   type ProtobufGoTargetLanguageOptions,
   type ProtobufJavaTargetLanguageOptions,
   type ProtobufRustTargetLanguageOptions,
+  type ProtobufTargetLanguageOptions,
   ProtobufTargetLanguage,
 } from "../types";
 import { ArtifactKeeperGoPublisher } from "./publisher/go";
 import { ArtifactKeeperJavaPublisher } from "./publisher/java";
 import { ArtifactKeeperRustPublisher } from "./publisher/rust/index";
+
+interface ArtifactKeeperPublisher<T extends ProtobufTargetLanguageOptions> {
+  isPublished(args: {
+    generatedDirectory: string;
+    options: T;
+  }): Promise<boolean>;
+  publish(args: { generatedDirectory: string; options: T }): Promise<void>;
+}
 
 /**
  * Select the publisher for one target language.
@@ -32,23 +41,45 @@ export class ArtifactKeeperProtobufCompilerBackend implements IProtobufCompilerB
   }: ProtobufCompilerBackendPublishArgs): Promise<void> {
     switch (targetLanguage) {
       case ProtobufTargetLanguage.JAVA:
-        await new ArtifactKeeperJavaPublisher(this.config).publish({
+        return await this.publishWith(
+          new ArtifactKeeperJavaPublisher(this.config),
+          targetLanguage,
           generatedDirectory,
-          options: options as ProtobufJavaTargetLanguageOptions,
-        });
-        return;
+          options as ProtobufJavaTargetLanguageOptions,
+        );
       case ProtobufTargetLanguage.RUST:
-        await new ArtifactKeeperRustPublisher(this.config).publish({
+        return await this.publishWith(
+          new ArtifactKeeperRustPublisher(this.config),
+          targetLanguage,
           generatedDirectory,
-          options: options as ProtobufRustTargetLanguageOptions,
-        });
-        return;
+          options as ProtobufRustTargetLanguageOptions,
+        );
       case ProtobufTargetLanguage.GO:
-        await new ArtifactKeeperGoPublisher(this.config).publish({
+        return await this.publishWith(
+          new ArtifactKeeperGoPublisher(this.config),
+          targetLanguage,
           generatedDirectory,
-          options: options as ProtobufGoTargetLanguageOptions,
-        });
-        return;
+          options as ProtobufGoTargetLanguageOptions,
+        );
     }
+  }
+
+  private async publishWith<T extends ProtobufTargetLanguageOptions>(
+    publisher: ArtifactKeeperPublisher<T>,
+    targetLanguage: ProtobufTargetLanguage,
+    generatedDirectory: string,
+    options: T,
+  ): Promise<void> {
+    if (
+      this.config.skipExisting &&
+      (await publisher.isPublished({ generatedDirectory, options }))
+    ) {
+      console.log(
+        `${ProtobufTargetLanguage[targetLanguage]} ${options.version} is already published, skipping.`,
+      );
+      return;
+    }
+
+    await publisher.publish({ generatedDirectory, options });
   }
 }
