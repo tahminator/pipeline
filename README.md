@@ -520,6 +520,8 @@ Interface with Docker to build & deploy images
 
 `buildImage` runs BuildKit on the runner's network with `--network host`, so every `RUN` instruction can reach whatever the runner can, including hosts on the Headscale or Tailscale VPN connected by the setup action. Dockerfiles don't need `RUN --network=host`.
 
+Layers are cached in the GitHub Actions cache (`mode=max`, so intermediate stages are cached too). Builds sharing a cache scope overwrite each other's cache, so the scope defaults to the repository and platforms, e.g. `my-service-linux-arm64`. Set `cacheScope` to share or separate caches differently.
+
 ```ts
 // https://www.typescriptlang.org/docs/handbook/release-notes/typescript-5-2.html#using-declarations-and-explicit-resource-management
 await using client = await DockerClient.create(
@@ -586,6 +588,8 @@ await protobuf.compile({
     token: process.env.ARTIFACT_KEEPER_TOKEN!,
     url: process.env.ARTIFACT_KEEPER_URL!,
     username: process.env.ARTIFACT_KEEPER_USERNAME!,
+    // skip languages whose version is already published, so CI re-runs succeed
+    skipExisting: true,
   },
   sourceLanguage: ProtobufSourceLanguage.RUST,
   bufToken: process.env.BUF_TOKEN,
@@ -608,6 +612,8 @@ option java_package = "org.myorg.helloworld.v1";
 option java_multiple_files = true;
 ```
 
+Registries reject a version that already exists, so re-running a publish fails. With `skipExisting: true`, each target language is looked up first (the Maven POM, the Cargo sparse index entry, the Go module's `.mod`) and skipped if that version is already there; the rest are still published. Lookup errors other than 404 throw.
+
 In CI, enable the setup action's protobuf dependency installer so that you don't have to worry about packages:
 
 ```yaml
@@ -627,11 +633,12 @@ View the [action file](./actions/setup/action.yaml) for all available inputs.
     INSTALL_SOPS: "true"
     SOPS_VERSION: "3.9.4"
     INSTALL_PROTO_DEPENDENCIES: "true"
+    RUST_TOOLS: cargo-tarpaulin@0.37.2, cargo-nextest # prebuilt binaries, installed in seconds
     CARGO_PACKAGES: | # one `cargo install` per line; flags after the crate apply to that line only
-      cargo-tarpaulin@0.32.8
-      cargo-nextest@0.9.100
       sqlx-cli@0.9.0 --no-default-features --features postgres,rustls
 ```
+
+`RUST_TOOLS` downloads prebuilt binaries with [taiki-e/install-action](https://github.com/taiki-e/install-action), falling back to `cargo-binstall`. `CARGO_PACKAGES` compiles with `cargo install` and caches the result, so a cache miss (for example after a week without runs) costs minutes; keep it for crates that need custom features.
 
 Language toolchains are installed and cached by the setup action, so jobs don't need separate `setup-go` / `setup-java` / `rust-toolchain` steps:
 
